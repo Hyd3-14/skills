@@ -17,6 +17,11 @@ This repository publishes Agent Skills written from real work. Conventions here 
 - Nothing in this repository is published on someone else's behalf: skills adopted from other authors are credited and linked, not copied in.
 - Some skills here are generalized editions of working originals the author maintains elsewhere for daily use. The two editions are expected to differ — the original keeps its environment-specific wiring, this edition drops it. When behavior changes or a bug is fixed in one edition, port the change to the other in the same round of work; never let fixes accumulate on one side only. The original records which published skill it corresponds to.
 
+## Pull requests
+
+- Titles use Conventional Commits format (`<type>(<scope>): <summary>`), with the summary written in Japanese, matching this repository's issue and PR practice.
+- Bodies follow the template in `.github/PULL_REQUEST_TEMPLATE/default.md`, and each PR carries exactly one `review:*` label (`review: routine`, `review: human`, or `review: decision`).
+
 ## Routing
 
 - Adding, changing, or removing a skill → update the README tables and the catalog in the same commit. **Read [docs/catalog-guide.md](docs/catalog-guide.md) first** and follow its template and rules for the catalog entry.
