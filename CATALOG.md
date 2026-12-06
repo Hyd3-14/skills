@@ -70,6 +70,22 @@ Write a README a new reader can trust, built from what the repository actually d
 
 ---
 
+## lean-pr
+
+Write a pull request body that a reader who has not seen the code can grasp in one minute.
+
+**The problem.** PR bodies drift into two failure modes: prose walls that nobody reads, and checklists whose headings are all present while the content follows no shape — the change shown as a table instead of a diagram, no before/after evidence, no statement of what breaks if the merge goes wrong. The detailed parts, like the file tree's notation, depend on the author remembering the rules, so they fail silently and repeatedly.
+
+**What it does.** A writing shape with a strict precedence: the repository's PR template wins for headings and order, and the skill governs how each section is written — an ELI5 opening, a Summary that is one visual rather than prose, Evidence as Before/After, and Merge Danger as Door (one-way or two-way) and Blast Radius. File trees are written as `diff` blocks whose leading signs state each file's direction of change and whose trailing comments carry the line counts. A bundled checker script (`scripts/check-pr-tree.mjs`, Node.js with no dependencies, fixture tests included) compares the tree against the PR's real changed-file list, so a wrong sign, a wrong count, or a file missing from the tree fails in CI instead of in review.
+
+**When to use it.** When creating or updating a pull request, or when drafting or fixing a PR body — especially in a repository whose template specifies headings but not how each section should be written.
+
+**Requirements.** Node.js, only for the bundled checker script. The GitHub CLI (`gh`) is used in the checker's documented commands to fetch a PR's file list; the script itself also accepts a local git range.
+
+→ [skills/lean-pr/SKILL.md](skills/lean-pr/SKILL.md)
+
+---
+
 ## Related projects
 
 - [muse-widgets](https://github.com/Hyd3-14/muse-widgets) — a component catalog, templates, a validator, and the `chat-intelligent-ui` skill for interactive chat widgets in Muse. The skill lives in that repository, not here, so the catalog and the skill can evolve together.

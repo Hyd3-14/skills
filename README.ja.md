@@ -16,6 +16,7 @@
 | [temp-workspace-hygiene](skills/temp-workspace-hygiene/SKILL.md) | エージェントの一時作業を、追跡できないまま溜め込まないための規律。捨てる作業ファイル（`~/agent-tmp`）と人間が確認する成果物（`~/artifacts`）の置き場所を分け、作ったもの全てに所有者・用途・保持期限を manifest で記録し、作業の終わりに安全に棚卸しする。保持期限切れと放置分は `.trash` へ移して7日後に消す2段ライフサイクルで、整理スクリプト付き |
 | [prune-merged-branches](skills/prune-merged-branches/SKILL.md) | GitHub の PR が merge 済みのローカルブランチを、worktree とリモートブランチごと片付ける。`git branch --merged` では検出できない squash merge も対象。dirty な worktree は消さずに agent-tmp の `.trash` へ移し、未 merge で close された PR は厳格な条件でローカルだけを片付ける。破壊的な操作の直前には状態のスナップショットを取り直して照合する。既定は dry-run |
 | [write-readme](skills/write-readme/SKILL.md) | プロジェクトの README を、リポジトリで確認した事実だけから作り、更新する。manifest、入口と公開範囲、文書、テストを先に読み、プロジェクトの種別（CLI ツール、ライブラリ、Web アプリ、Skill 集、リポジトリテンプレート）を判定する。見出しは中央寄せで、バッジは確認できたものだけを付け、節は種別ごとの順序で並べ、書いた Quick Start を実行してから完了にする。書く内容のない節は埋めずに省き、2言語で維持する README は同じ変更で両方をそろえる |
+| [lean-pr](skills/lean-pr/SKILL.md) | コードを読んでいない人が1分で把握できるPR本文を書く。repoにPRテンプレがある場合は見出しと順序はテンプレが勝ち、このSkillは各節の中の書き方だけを担う。テンプレがない場合は、ELI5、視覚が本体のSummary（擬似コード、呼び出しの木、コンポーネントツリー、ファイルツリー、Mermaid、整えたdiffの6種から1つ）、Before／AfterのEvidence、DoorとBlast Radiusで書くMerge Dangerの順で書く。ファイルツリーは `diff` ブロックで書き、行頭の符号が変化の向きを、行末コメントが行数を表す。同梱のチェッカースクリプトがその木をPRの実diffと突き合わせるため、符号や行数の間違いは書き手の記憶ではなく機械で落とせる |
 
 ## 導入
 
