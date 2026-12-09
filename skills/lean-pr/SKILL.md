@@ -103,6 +103,8 @@ In CI, run the checker on `pull_request` events of types `opened`, `edited`, and
 
 Write Before / After: the state or output before the change, and the state or output after it, side by side. "Tests pass" alone is a claim, not evidence; show what was run and what it produced, or the screenshot, measurement, or log that changed.
 
+When the repository's template has a dedicated section for screen changes (for example `## 画面の変更`), the before/after screenshots of the screen go in that section, not in Evidence; Evidence then covers behavior, output, and measurements. A change that does not touch the screen fills that section with a single line saying so — never leave it blank.
+
 ## Merge Danger
 
 - **Door**: is this change a one-way door (cannot be undone by a revert: data deletion or migration, an external send, a production or secret change) or a two-way door (a revert restores the previous state)? Say which, and why.
