@@ -3,7 +3,7 @@
 ```diff
  .github/
 +├── PULL_REQUEST_TEMPLATE/
-+│   └── default.md            # +49 新規。正本テンプレ（自動読み込み用と同一内容）
++│   └── default.md            # +49 新規。基準になるテンプレ（自動読み込み用と同一内容）
 +├── pull_request_template.md  # +49 新規。同上
 +├── labels.yml                # +34 新規。review:* 4種と agent:* 4種の宣言
 +├── repo-baseline.yml         # +14 新規。採用範囲の宣言（profile: base、最小ベースラインのみ）
