@@ -10,6 +10,12 @@
 //     counts ('# +40 -2') and a short summary of the file's role or change.
 //     A comment with counts only, or only the new/deleted marker, fails.
 //     New files are marked 新規, deleted files 削除.
+//   - The '#' comments start in one shared column across the whole tree:
+//     the longest file row (sign + glyphs + name, counted in code points)
+//     plus two spaces. A row whose removal would shrink that maximum by
+//     20 or more characters is an outlier: it is excluded from the column
+//     (recomputed without it, recursively) and carries just two spaces
+//     before its '#'.
 //   - Directory rows follow the same sign rule and carry no counts.
 //
 // This script checks those mechanical rules against the actual changed-file
@@ -19,6 +25,12 @@
 // Usage:
 //   node check-pr-tree.mjs --body pr-body.md --files files.json
 //   node check-pr-tree.mjs --body pr-body.md --git-diff origin/main...HEAD
+//   node check-pr-tree.mjs --fix --body pr-body.md --files files.json
+//
+// --fix rewrites the body file in place, aligning every tree's '#'
+// comment column, then runs the normal checks against the fixed body.
+// It combines with --files / --git-diff / --base-dirs as usual, and
+// cannot be used with a body read from stdin ('--body -').
 //
 // --files takes a JSON array shaped like the GitHub API response for
 // "List pull requests files": [{filename, additions, deletions, status}].
@@ -33,7 +45,7 @@
 // (for typo-only or wording-only PRs where the template allows omitting
 // the tree). The exemption is reported, never silent.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
 function parseArgs(argv) {
@@ -42,6 +54,8 @@ function parseArgs(argv) {
     const key = argv[i];
     if (key === '--body' || key === '--files' || key === '--git-diff' || key === '--base-dirs') {
       args[key.slice(2)] = argv[++i];
+    } else if (key === '--fix') {
+      args.fix = true;
     } else {
       throw new Error(`unknown argument: ${key}`);
     }
@@ -113,10 +127,18 @@ function parseTree(block) {
     }
     let rest = line.slice(1);
     let comment = '';
+    let head = line;
+    let headLen = [...line].length;
+    let hashPos = null;
+    let commentSuffix = '';
     const hashIdx = rest.indexOf('#');
     if (hashIdx >= 0) {
       comment = rest.slice(hashIdx + 1).trim();
       rest = rest.slice(0, hashIdx).trimEnd();
+      head = line.slice(0, 1 + hashIdx).trimEnd();
+      headLen = [...head].length;
+      hashPos = [...line.slice(0, 1 + hashIdx)].length;
+      commentSuffix = line.slice(1 + hashIdx + 1);
     }
     const tokenMatch = rest.match(/^(.*?)(\S+)\s*$/);
     if (!tokenMatch) {
@@ -133,7 +155,7 @@ function parseTree(block) {
       stack[depth] = token;
       stack.length = depth + 1;
     }
-    rows.push({ lineNo: idx + 1, sign, token, isDir, depth, path, comment });
+    rows.push({ lineNo: idx + 1, sign, token, isDir, depth, path, comment, head, headLen, hashPos, commentSuffix });
   });
   return rows;
 }
@@ -166,6 +188,54 @@ function summaryRemainder(comment) {
     .replace(/[\s\p{P}\p{S}]+/gu, '');
 }
 
+// Compute the shared '#' column for one tree block. File rows with a
+// comment take part; directory rows and comment-less rows do not.
+// Returns a Map from row to the character position (in code points from
+// the start of the line) where its '#' must start. The column is the
+// longest participating row's head length + 2. A row is an outlier when
+// removing it shrinks the maximum head length by 20 or more characters;
+// outliers are excluded and the column is recomputed without them
+// (recursively), and an outlier row itself expects just two spaces
+// before its '#'.
+function commentColumns(rows) {
+  const expected = new Map();
+  let pool = rows.filter((r) => !r.isDir && r.hashPos !== null);
+  const outliers = [];
+  while (pool.length > 1) {
+    const longest = pool.reduce((a, b) => (b.headLen > a.headLen ? b : a));
+    const rest = pool.filter((r) => r !== longest);
+    const nextMax = Math.max(...rest.map((r) => r.headLen));
+    if (longest.headLen - nextMax >= 20) {
+      outliers.push(longest);
+      pool = rest;
+    } else {
+      break;
+    }
+  }
+  if (pool.length > 0) {
+    const column = Math.max(...pool.map((r) => r.headLen)) + 2;
+    for (const row of pool) expected.set(row, column);
+  }
+  for (const row of outliers) expected.set(row, row.headLen + 2);
+  return expected;
+}
+
+// Rewrite every tree block in the body so each file row's '#' starts at
+// its expected column. Only the padding before '#' changes; the head,
+// the comment text, and everything outside the blocks stay untouched.
+function fixBody(body) {
+  return body.replace(/(```diff[^\S\r\n]*\r?\n)([\s\S]*?)(```)/g, (match, open, block, close) => {
+    const rows = parseTree(block);
+    const expected = commentColumns(rows);
+    if (expected.size === 0) return match;
+    const lines = block.split(/\r?\n/);
+    for (const [row, column] of expected) {
+      lines[row.lineNo - 1] = row.head + ' '.repeat(column - row.headLen) + '#' + row.commentSuffix;
+    }
+    return open + lines.join('\n') + close;
+  });
+}
+
 function expectedSign(file) {
   if (file.status === 'added') return '+';
   if (file.status === 'removed') return '-';
@@ -184,11 +254,25 @@ function check(body, files, baseDirs = null) {
     errors.push('no ```diff tree block found in the PR body (add the change tree, or mark the PR with <!-- pr-tree: skip --> when the template allows omitting it)');
     return { errors, skipped: false };
   }
-  let rows = blocks.flatMap(parseTree);
+  let rows = blocks.flatMap((block, blockIdx) => parseTree(block).map((r) => ({ ...r, blockIdx })));
   for (const row of rows) {
     if (row.error) errors.push(`line ${row.lineNo}: ${row.error}`);
   }
   rows = rows.filter((r) => !r.error);
+
+  // The '#' comment column is aligned across each tree: every file row's
+  // '#' must start at the column computed for its block (outlier rows
+  // expect their own head length + 2 instead).
+  const expectedByBlock = new Map();
+  for (const row of rows) {
+    if (!expectedByBlock.has(row.blockIdx)) {
+      expectedByBlock.set(row.blockIdx, commentColumns(rows.filter((r) => r.blockIdx === row.blockIdx)));
+    }
+    const expected = expectedByBlock.get(row.blockIdx);
+    if (expected.has(row) && row.hashPos !== expected.get(row)) {
+      errors.push(`line ${row.lineNo}: ${row.path} '#' comment starts at character ${row.hashPos} but the tree's comment column is ${expected.get(row)} (align the '#' column across the tree, or run with --fix)`);
+    }
+  }
 
   // A lone depth-0 directory that no real path starts with is a virtual
   // root (usually the repository name). Strip it from every path.
@@ -263,7 +347,16 @@ function check(body, files, baseDirs = null) {
 
 function main() {
   const args = parseArgs(process.argv);
-  const body = readBody(args.body);
+  let body = readBody(args.body);
+  if (args.fix) {
+    if (args.body === '-') throw new Error('--fix cannot rewrite a body read from stdin; pass a file path as --body');
+    const fixed = fixBody(body);
+    if (fixed !== body) {
+      writeFileSync(args.body, fixed);
+      console.log(`pr-tree: --fix aligned the '#' comment columns in ${args.body}`);
+      body = fixed;
+    }
+  }
   const files = args.files
     ? JSON.parse(readFileSync(args.files, 'utf8'))
     : filesFromGitDiff(args['git-diff']);

@@ -46,6 +46,24 @@ expect 1 "missing file fails" --body /tmp/check-pr-tree-missing.md --files files
 sed 's/^+        └──/         └──/' fixture-pass.md > /tmp/check-pr-tree-wrong-sign.md
 expect 1 "wrong sign fails" --body /tmp/check-pr-tree-wrong-sign.md --files files-pass.json
 
+# A misaligned '#' comment column fails.
+sed '/README\.md/s/ #/  #/' fixture-pass.md > /tmp/check-pr-tree-misaligned.md
+expect 1 "misaligned comment column fails" --body /tmp/check-pr-tree-misaligned.md --files files-pass.json
+
+# --fix rewrites the misaligned body back to the aligned fixture and passes.
+cp /tmp/check-pr-tree-misaligned.md /tmp/check-pr-tree-fix.md
+expect 0 "--fix aligns the comment column" --fix --body /tmp/check-pr-tree-fix.md --files files-pass.json
+if cmp -s /tmp/check-pr-tree-fix.md fixture-pass.md; then
+  echo "ok   (--fix output matches the aligned fixture)"
+else
+  echo "FAIL (--fix output differs from the aligned fixture)"
+  fail=1
+fi
+
+# A row far longer than the rest is an outlier: it is excluded from the
+# shared column and passes with just two spaces before its '#'.
+expect 0 "outlier row passes" --body fixture-outlier.md --files files-outlier.json
+
 # The skip marker exempts the body.
 printf '<!-- pr-tree: skip -->\n' > /tmp/check-pr-tree-skip.md
 expect 0 "skip marker passes" --body /tmp/check-pr-tree-skip.md --files files-pass.json
