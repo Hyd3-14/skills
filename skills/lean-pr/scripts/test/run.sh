@@ -26,6 +26,14 @@ expect 1 "the original real body fails" --body fixture-fail.md --files files-pas
 # The canonical example from the skill passes.
 expect 0 "the canonical example passes" --body fixture-example.md --files files-example.json
 
+# Counts with no summary fail.
+sed 's/# +37 -219.*/# +37 -219/' fixture-pass.md > /tmp/check-pr-tree-no-summary.md
+expect 1 "counts without a summary fails" --body /tmp/check-pr-tree-no-summary.md --files files-pass.json
+
+# Counts with only the new-file marker and no summary fail.
+sed 's/# +117 新規。.*/# +117 新規。/' fixture-pass.md > /tmp/check-pr-tree-marker-only.md
+expect 1 "marker without a summary fails" --body /tmp/check-pr-tree-marker-only.md --files files-pass.json
+
 # A wrong count fails.
 sed 's/+37/+38/' fixture-pass.md > /tmp/check-pr-tree-wrong-count.md
 expect 1 "wrong count fails" --body /tmp/check-pr-tree-wrong-count.md --files files-pass.json

@@ -6,8 +6,10 @@
 //   - The leading sign of each row states the direction of the change:
 //     '+' additions only, '-' deletions only, ' ' both. A new file is '+',
 //     a deleted file is '-'.
-//   - Every file row carries a trailing '#' comment with the line counts
-//     ('# +40 -2'), and new files are marked 新規, deleted files 削除.
+//   - Every file row carries a trailing '#' comment with both the line
+//     counts ('# +40 -2') and a short summary of the file's role or change.
+//     A comment with counts only, or only the new/deleted marker, fails.
+//     New files are marked 新規, deleted files 削除.
 //   - Directory rows follow the same sign rule and carry no counts.
 //
 // This script checks those mechanical rules against the actual changed-file
@@ -149,6 +151,21 @@ function parseCounts(comment) {
   };
 }
 
+// A file row's comment must carry a summary as well as the counts: strip
+// the count tokens (+N / -M), the new/deleted markers (新規 / 削除, or the
+// English 'new file' / 'deleted'), and all punctuation and whitespace —
+// if nothing is left, the row has no summary.
+function summaryRemainder(comment) {
+  return comment
+    .replace(/−/g, '-')
+    .replace(/[+-]\d+/g, '')
+    .replace(/新規/g, '')
+    .replace(/削除/g, '')
+    .replace(/new file/gi, '')
+    .replace(/deleted/gi, '')
+    .replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
 function expectedSign(file) {
   if (file.status === 'added') return '+';
   if (file.status === 'removed') return '-';
@@ -210,6 +227,9 @@ function check(body, files, baseDirs = null) {
       errors.push(`line ${row.lineNo}: ${row.path} has no line counts in its '#' comment (expected counts +${file.additions} -${file.deletions})`);
     } else if (counts.additions !== file.additions || counts.deletions !== file.deletions) {
       errors.push(`line ${row.lineNo}: ${row.path} counts are +${counts.additions} -${counts.deletions} but the diff is +${file.additions} -${file.deletions}`);
+    }
+    if (counts && summaryRemainder(row.comment) === '') {
+      errors.push(`line ${row.lineNo}: ${row.path} has line counts in its '#' comment but no summary (write counts and a short summary, e.g. '# +40 -2 <summary>')`);
     }
     if (file.status === 'added' && !row.comment.includes('新規')) {
       errors.push(`line ${row.lineNo}: ${row.path} is a new file but its comment does not say 新規`);
