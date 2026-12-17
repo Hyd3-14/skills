@@ -86,6 +86,22 @@ Pull Request が merge 済みのローカルブランチを、squash merge 込�
 
 ---
 
+## repo-issue-create
+
+本文が repo の Issue Form に従い、メタデータ（Type、ネイティブの Blocked-by 依存、Artifact 要否の明示）まで実際に設定された GitHub Issue を起票する。後付けの手順が漏れる前提に立たないための Skill。
+
+**The problem.** `gh issue create` では Issue Type を設定できず、ネイティブの Blocked-by 依存も付けられず、本文の形も何でも通る。後付けの手順は手順書の中にあるため、忙しいときに限って漏れる。結果として、Type の無い Issue が溜まり、本文に「#12 にブロックされる」と書かれているのに GitHub が表示し計算に使うネイティブ依存は設定されておらず、見出しがどの Form とも一致しないため、次の棚卸しで手作業の起票し直しや書き直しが発生する。
+
+**What it does.** 薄いラッパースクリプト（`scripts/repo_issue.py`、Python 3 で依存なし、GitHub CLI を駆動）が、repo 固有の情報を実行時に対象 repo から読む。要請された Type に対応する Issue Form を `.github/ISSUE_TEMPLATE/` から取得し、本文を Form の項目順に組み立て、必須項目は作成前に検証する。`--type`、`--blocked-by`、`--artifact` は必須引数で、「なし」の回答には理由コードが要るため、意図的な省略と単なる漏れを区別できる。作成後は Type と Blocked-by を設定し、`status:` ラベルと所有者の Priority Issue フィールドは repo が定義している場合だけ設定して、読み戻して照合し、不一致なら非ゼロで終わる。既存 Issue のメタデータを直す `set`（依存は追加のみ）と、Type 未設定、および依存メモに番号があるのにネイティブの Blocked-by に無い Issue を列挙する読み取り専用の `audit` もある。`--dry-run` は組み立てた本文と実行予定の gh 呼び出しを表示し、何も作らない。
+
+**When to use it.** Issue Form を使う repo で Issue を起票・修正・棚卸しするとき全般。特に、Web フォームのガードレールが効かない CLI から Agent が起票する場合に使う。
+
+**Requirements.** Python 3 と、認証済みの GitHub CLI（`gh`）。
+
+→ [skills/repo-issue-create/SKILL.md](skills/repo-issue-create/SKILL.md)
+
+---
+
 ## 関連プロジェクト
 
 - [muse-widgets](https://github.com/Hyd3-14/muse-widgets) — Muse のチャット内ウィジェットのための部品カタログ、雛形、検査ツールと、Skill `chat-intelligent-ui` のリポジトリ。Skill はカタログと一緒に育てるため、こちらには複製を持たずリンクだけを置く。

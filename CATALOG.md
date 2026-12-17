@@ -86,6 +86,22 @@ Write a pull request body that a reader who has not seen the code can grasp in o
 
 ---
 
+## repo-issue-create
+
+File GitHub Issues whose bodies follow the repository's Issue Form and whose metadata is actually set — Type, native Blocked-by dependencies, and an explicit Artifact decision — instead of relying on follow-up steps that get forgotten.
+
+**The problem.** `gh issue create` cannot set an Issue Type, cannot set native Blocked-by dependencies, and accepts any body shape. The follow-ups live in a procedure document, so they are skipped exactly when work is busy: issues pile up with no Type, bodies that mention "blocked by #12" while the native dependency GitHub renders and computes on was never set, and headings that match no form, so the next sweep has to re-file or rewrite them by hand.
+
+**What it does.** A thin wrapper script (`scripts/repo_issue.py`, Python 3 with no dependencies, driving the GitHub CLI) that reads everything repository-specific from the target repository at run time: the Issue Form matching the requested Type is fetched from `.github/ISSUE_TEMPLATE/` and the body is assembled in form order with required fields validated before anything is created; `--type`, `--blocked-by`, and `--artifact` are mandatory arguments, with "none" answers requiring a reason code so a deliberate skip is distinguishable from an omission; after creation it sets Type, Blocked-by, and — only where the repository defines them — a `status:` label and the owner's Priority Issue field, then reads the issue back and fails non-zero on any mismatch. A `set` command repairs metadata on existing issues (dependencies add-only), and a read-only `audit` lists open issues missing a Type or whose dependency note names issues not set as native Blocked-by. `--dry-run` prints the assembled body and planned gh calls without creating anything.
+
+**When to use it.** Whenever filing, fixing, or sweeping issues in a repository that uses Issue Forms — especially when an agent files issues from the CLI, where the web form's guardrails do not apply.
+
+**Requirements.** Python 3 and an authenticated GitHub CLI (`gh`).
+
+→ [skills/repo-issue-create/SKILL.md](skills/repo-issue-create/SKILL.md)
+
+---
+
 ## Related projects
 
 - [muse-widgets](https://github.com/Hyd3-14/muse-widgets) — a component catalog, templates, a validator, and the `chat-intelligent-ui` skill for interactive chat widgets in Muse. The skill lives in that repository, not here, so the catalog and the skill can evolve together.
