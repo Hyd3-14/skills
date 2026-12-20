@@ -11,3 +11,5 @@
 +    └── pr-body-check.yml     # +31 新規。PR本文の6見出しの有無を検査
 +AGENTS.md                     # +1 -0 PR作成時の規則
 ```
+
+Artifact: none (body-suffices)

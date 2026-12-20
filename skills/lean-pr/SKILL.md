@@ -38,8 +38,9 @@ Only while the repository has neither a template nor writing rules:
 2. **Summary**: the visual is the body, not prose. Pick exactly one of the six forms below.
 3. **Evidence**: Before / After (see the Evidence section).
 4. **Merge Danger**: always write Door and Blast Radius (see the Merge Danger section). Never drop this section, even when it is short.
+5. **Artifact line**: the Artifact decision line (see “The Artifact decision line” below), at the end of the body. Never dropped, even in small PRs; when no artifact is attached, the line carries the reason code.
 
-Small PRs may drop sections (ELI5 and Evidence only, for example). A one-line change or a single-fact PR does not need a diagram.
+Small PRs may drop sections (ELI5 and Evidence only, for example). A one-line change or a single-fact PR does not need a diagram. The Artifact line is the exception: it stays.
 
 ## Summary: pick one of six forms
 
@@ -60,8 +61,9 @@ Write file trees, component trees, and call trees as `diff` blocks, with the hie
 
 - The leading sign states the direction of that file's change: `+` for additions only, `-` for deletions only, a leading space for both.
 - A new file is also `+`, and its trailing comment says so explicitly (for example `# +49 新規` in a Japanese repository, `# +49 new file` in an English one) so it is not confused with an additions-only edit. A deleted file is `-` and its comment says `削除` / `deleted` likewise.
-- Every file row carries its line counts in the trailing `#` comment. A one-sided change may write only the non-zero side (`# +49`); a two-sided change writes both (`# +40 -2`). Align the `#` column within the tree.
-- The rest of the comment is a short note on that file's role.
+- Every file row carries both its line counts and a short summary in the trailing `#` comment — both are required. A one-sided change may write only the non-zero side (`# +49 new file. The canonical template`); a two-sided change writes both (`# +40 -2 Rules for opening PRs`).
+- Align the `#` comments in one shared column across the whole tree: the column is the longest file row (sign + branch glyphs + file name, counted in characters) plus two spaces, so even the longest row keeps two spaces before its `#`. A row is an outlier when removing it would shrink that maximum by 20 or more characters; outlier rows are excluded, the column is recomputed without them (repeating the test), and an outlier row itself carries just two spaces before its `#`. Directory rows take no part in the column. Exact alignment is not hand work: the checker’s `--fix` mode rewrites the body into alignment, so write the rows roughly and let the tool align them.
+- The summary states that file's role or what changed in it, in a few words. A comment with counts only, or with only the new/deleted marker, does not satisfy the rule.
 - Directory rows follow the same sign rule (existing directory: space, new: `+`, deleted: `-`) and carry no counts.
 - Keep only the files, functions, states, and boundaries that matter. Prune unrelated surroundings instead of listing everything.
 
@@ -81,7 +83,7 @@ Canonical example:
 
 ### Verify the tree mechanically
 
-The notation above is mechanical enough to check against the real diff, and it should be checked by a machine, not by memory: a bundled script, `scripts/check-pr-tree.mjs` (Node.js, no dependencies), compares the tree in a PR body with the PR's changed-file list and fails on a missing `diff` block, a file missing from or extra in the tree, a wrong leading sign, counts that disagree with the diff, a missing new/deleted marker, or counts on a directory row.
+The notation above is mechanical enough to check against the real diff, and it should be checked by a machine, not by memory: a bundled script, `scripts/check-pr-tree.mjs` (Node.js, no dependencies), compares the tree in a PR body with the PR's changed-file list and fails on a missing `diff` block, a file missing from or extra in the tree, a wrong leading sign, counts that disagree with the diff, a file row whose comment has counts but no summary, a `#` comment that does not start at the tree’s shared column, a missing new/deleted marker, or counts on a directory row. With `--fix` it first rewrites the body file in place, aligning every tree’s `#` column, and then runs the same checks.
 
 ```bash
 # Local, against a git range
@@ -96,6 +98,17 @@ node scripts/check-pr-tree.mjs --body pr-body.md --files files.json
 Directory signs need to know which directories already exist; pass `--base-dirs <file>` (the base tree's directories, one per line with a trailing slash), or use `--git-diff`, which derives them from the range's base ref. Without base information the directory sign check is skipped, never guessed.
 
 A body containing `<!-- pr-tree: skip -->` is exempt, for the typo-only and wording-only PRs where a template allows omitting the tree. The exemption is printed, never silent.
+
+The checker also verifies two things beyond the tree, and the skip marker exempts neither. The body must carry exactly one Artifact decision line (next section). And it checks the body's level-2 headings: when the repository has a PR template — passed with `--template`, or auto-detected at `.github/pull_request_template.md` or `.github/PULL_REQUEST_TEMPLATE/default.md` — every `## ` heading of the template must appear in the body, in the template's order. Without a template, the fallback minimum is `## ELI5` followed by `## Evidence`. Headings outside the expectation are warnings, not failures; `--no-headings` turns this check off.
+
+### The Artifact decision line
+
+End the body with exactly one line recording whether an HTML summary artifact (GitHub PR / Issue Artifacts) is attached:
+
+- Attached: `Artifact: [name](URL)`. Add ` (preview-not-enabled)` when the artifact had to be placed on the linked issue because the reader has not enabled PR Artifacts.
+- Not attached: `Artifact: none (small-single-fact)` for a one-line change or a single fact, or `Artifact: none (body-suffices)` when the body and the diff close the matter.
+
+Never omit the line silently: not attaching an artifact is a decision, and the line is its record.
 
 In CI, run the checker on `pull_request` events of types `opened`, `edited`, and `synchronize` (`edited` matters: body fixes are edits). Check this skill out at a pinned ref alongside the target repository, feed the script the PR body from the event payload and the file list from the API, and let a mismatch fail the check.
 
