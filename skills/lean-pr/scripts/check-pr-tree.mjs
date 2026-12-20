@@ -6,8 +6,16 @@
 //   - The leading sign of each row states the direction of the change:
 //     '+' additions only, '-' deletions only, ' ' both. A new file is '+',
 //     a deleted file is '-'.
-//   - Every file row carries a trailing '#' comment with the line counts
-//     ('# +40 -2'), and new files are marked 新規, deleted files 削除.
+//   - Every file row carries a trailing '#' comment with both the line
+//     counts ('# +40 -2') and a short summary of the file's role or change.
+//     A comment with counts only, or only the new/deleted marker, fails.
+//     New files are marked 新規, deleted files 削除.
+//   - The '#' comments start in one shared column across the whole tree:
+//     the longest file row (sign + glyphs + name, counted in code points)
+//     plus two spaces. A row whose removal would shrink that maximum by
+//     20 or more characters is an outlier: it is excluded from the column
+//     (recomputed without it, recursively) and carries just two spaces
+//     before its '#'.
 //   - Directory rows follow the same sign rule and carry no counts.
 //
 // This script checks those mechanical rules against the actual changed-file
@@ -17,6 +25,12 @@
 // Usage:
 //   node check-pr-tree.mjs --body pr-body.md --files files.json
 //   node check-pr-tree.mjs --body pr-body.md --git-diff origin/main...HEAD
+//   node check-pr-tree.mjs --fix --body pr-body.md --files files.json
+//
+// --fix rewrites the body file in place, aligning every tree's '#'
+// comment column, then runs the normal checks against the fixed body.
+// It combines with --files / --git-diff / --base-dirs as usual, and
+// cannot be used with a body read from stdin ('--body -').
 //
 // --files takes a JSON array shaped like the GitHub API response for
 // "List pull requests files": [{filename, additions, deletions, status}].
@@ -30,16 +44,41 @@
 // A body containing the HTML comment <!-- pr-tree: skip --> is exempt
 // (for typo-only or wording-only PRs where the template allows omitting
 // the tree). The exemption is reported, never silent.
+//
+// The body must also carry exactly one Artifact decision line (from the
+// lean-pr skill's artifact decision table), in one of these forms:
+//   Artifact: [name](URL)
+//   Artifact: [name](URL) (preview-not-enabled)
+//   Artifact: none (small-single-fact)
+//   Artifact: none (body-suffices)
+// The skip marker does NOT exempt this line: not creating an artifact is
+// a decision that must stay visible, with its reason code, instead of a
+// silent omission that depends on the author's judgement in the moment.
+//
+// The body's level-2 headings are checked too. When the repository has a
+// PR template, every '## ' heading of the template must appear in the
+// body, in the template's order. The template is taken from --template
+// when given, else auto-detected at .github/pull_request_template.md or
+// .github/PULL_REQUEST_TEMPLATE/default.md relative to the current
+// directory. When no template exists, the lean-pr fallback applies: the
+// body must carry '## ELI5' and '## Evidence', in that order (the
+// smallest pair the skill's no-template format allows). Headings the
+// expectation does not list are reported as warnings, not errors.
+// --no-headings skips this check. The skip marker does NOT exempt it.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
 function parseArgs(argv) {
   const args = {};
   for (let i = 2; i < argv.length; i++) {
     const key = argv[i];
-    if (key === '--body' || key === '--files' || key === '--git-diff' || key === '--base-dirs') {
+    if (key === '--body' || key === '--files' || key === '--git-diff' || key === '--base-dirs' || key === '--template') {
       args[key.slice(2)] = argv[++i];
+    } else if (key === '--fix') {
+      args.fix = true;
+    } else if (key === '--no-headings') {
+      args['no-headings'] = true;
     } else {
       throw new Error(`unknown argument: ${key}`);
     }
@@ -111,10 +150,18 @@ function parseTree(block) {
     }
     let rest = line.slice(1);
     let comment = '';
+    let head = line;
+    let headLen = [...line].length;
+    let hashPos = null;
+    let commentSuffix = '';
     const hashIdx = rest.indexOf('#');
     if (hashIdx >= 0) {
       comment = rest.slice(hashIdx + 1).trim();
       rest = rest.slice(0, hashIdx).trimEnd();
+      head = line.slice(0, 1 + hashIdx).trimEnd();
+      headLen = [...head].length;
+      hashPos = [...line.slice(0, 1 + hashIdx)].length;
+      commentSuffix = line.slice(1 + hashIdx + 1);
     }
     const tokenMatch = rest.match(/^(.*?)(\S+)\s*$/);
     if (!tokenMatch) {
@@ -131,7 +178,7 @@ function parseTree(block) {
       stack[depth] = token;
       stack.length = depth + 1;
     }
-    rows.push({ lineNo: idx + 1, sign, token, isDir, depth, path, comment });
+    rows.push({ lineNo: idx + 1, sign, token, isDir, depth, path, comment, head, headLen, hashPos, commentSuffix });
   });
   return rows;
 }
@@ -149,6 +196,69 @@ function parseCounts(comment) {
   };
 }
 
+// A file row's comment must carry a summary as well as the counts: strip
+// the count tokens (+N / -M), the new/deleted markers (新規 / 削除, or the
+// English 'new file' / 'deleted'), and all punctuation and whitespace —
+// if nothing is left, the row has no summary.
+function summaryRemainder(comment) {
+  return comment
+    .replace(/−/g, '-')
+    .replace(/[+-]\d+/g, '')
+    .replace(/新規/g, '')
+    .replace(/削除/g, '')
+    .replace(/new file/gi, '')
+    .replace(/deleted/gi, '')
+    .replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+// Compute the shared '#' column for one tree block. File rows with a
+// comment take part; directory rows and comment-less rows do not.
+// Returns a Map from row to the character position (in code points from
+// the start of the line) where its '#' must start. The column is the
+// longest participating row's head length + 2. A row is an outlier when
+// removing it shrinks the maximum head length by 20 or more characters;
+// outliers are excluded and the column is recomputed without them
+// (recursively), and an outlier row itself expects just two spaces
+// before its '#'.
+function commentColumns(rows) {
+  const expected = new Map();
+  let pool = rows.filter((r) => !r.isDir && r.hashPos !== null);
+  const outliers = [];
+  while (pool.length > 1) {
+    const longest = pool.reduce((a, b) => (b.headLen > a.headLen ? b : a));
+    const rest = pool.filter((r) => r !== longest);
+    const nextMax = Math.max(...rest.map((r) => r.headLen));
+    if (longest.headLen - nextMax >= 20) {
+      outliers.push(longest);
+      pool = rest;
+    } else {
+      break;
+    }
+  }
+  if (pool.length > 0) {
+    const column = Math.max(...pool.map((r) => r.headLen)) + 2;
+    for (const row of pool) expected.set(row, column);
+  }
+  for (const row of outliers) expected.set(row, row.headLen + 2);
+  return expected;
+}
+
+// Rewrite every tree block in the body so each file row's '#' starts at
+// its expected column. Only the padding before '#' changes; the head,
+// the comment text, and everything outside the blocks stay untouched.
+function fixBody(body) {
+  return body.replace(/(```diff[^\S\r\n]*\r?\n)([\s\S]*?)(```)/g, (match, open, block, close) => {
+    const rows = parseTree(block);
+    const expected = commentColumns(rows);
+    if (expected.size === 0) return match;
+    const lines = block.split(/\r?\n/);
+    for (const [row, column] of expected) {
+      lines[row.lineNo - 1] = row.head + ' '.repeat(column - row.headLen) + '#' + row.commentSuffix;
+    }
+    return open + lines.join('\n') + close;
+  });
+}
+
 function expectedSign(file) {
   if (file.status === 'added') return '+';
   if (file.status === 'removed') return '-';
@@ -157,8 +267,98 @@ function expectedSign(file) {
   return ' ';
 }
 
-function check(body, files, baseDirs = null) {
+const ARTIFACT_SKIP_CODES = ['small-single-fact', 'body-suffices'];
+
+function checkArtifactLine(body) {
   const errors = [];
+  const lines = body.split(/\r?\n/).filter((l) => /^\s*(?:[-*]\s*)?Artifact:/.test(l));
+  if (lines.length === 0) {
+    errors.push('no Artifact decision line found in the PR body (write `Artifact: [name](URL)` when an artifact is attached, or `Artifact: none (<reason-code>)` with a code from: ' + ARTIFACT_SKIP_CODES.join(', ') + ')');
+    return errors;
+  }
+  if (lines.length > 1) {
+    errors.push(`expected exactly one Artifact decision line, found ${lines.length}`);
+    return errors;
+  }
+  const rest = lines[0].replace(/^\s*(?:[-*]\s*)?Artifact:\s*/, '').trim();
+  const noneMatch = rest.match(/^none\s*\(([a-z-]+)\)$/);
+  if (noneMatch) {
+    if (!ARTIFACT_SKIP_CODES.includes(noneMatch[1])) {
+      errors.push(`Artifact reason code ${JSON.stringify(noneMatch[1])} is not one of: ${ARTIFACT_SKIP_CODES.join(', ')}`);
+    }
+    return errors;
+  }
+  if (/^none\b/.test(rest)) {
+    errors.push(`malformed Artifact line: ${JSON.stringify(lines[0].trim())} (expected ` + '`Artifact: none (<reason-code>)`' + ')');
+    return errors;
+  }
+  const hasLink = /\[[^\]]+\]\(https?:\/\/[^)]+\)/.test(rest) || /https?:\/\/\S+/.test(rest);
+  if (!hasLink) {
+    errors.push(`Artifact line declares an artifact but carries no link: ${JSON.stringify(lines[0].trim())} (write ` + '`Artifact: [name](URL)`' + ', adding ` (preview-not-enabled)` when it was placed on the linked issue instead)');
+  }
+  return errors;
+}
+
+// Level-2 headings of a markdown text, in order. Fenced code blocks and
+// HTML comments are stripped first, so a '## ' inside a tree block or a
+// template's guidance comments does not count as a heading.
+function extractHeadings(text) {
+  const noComments = text.replace(/<!--[\s\S]*?-->/g, '');
+  const headings = [];
+  let inFence = false;
+  for (const line of noComments.split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (line.startsWith('## ')) headings.push(line.slice(3).trim());
+  }
+  return headings;
+}
+
+const FALLBACK_HEADINGS = ['ELI5', 'Evidence'];
+
+// Decide which headings the body must carry. A repository template wins;
+// without one, the lean-pr fallback pair (ELI5, Evidence) is the minimum.
+function resolveHeadings(args) {
+  let templatePath = args.template ?? null;
+  if (!templatePath) {
+    for (const candidate of ['.github/pull_request_template.md', '.github/PULL_REQUEST_TEMPLATE/default.md']) {
+      if (existsSync(candidate)) {
+        templatePath = candidate;
+        break;
+      }
+    }
+  }
+  if (templatePath) {
+    return { expected: extractHeadings(readFileSync(templatePath, 'utf8')), source: `template ${templatePath}` };
+  }
+  return { expected: FALLBACK_HEADINGS, source: 'lean-pr fallback (no repository template found)' };
+}
+
+function checkHeadings(body, resolved) {
+  const errors = [];
+  const actual = extractHeadings(body);
+  let cursor = 0;
+  for (const want of resolved.expected) {
+    const foundAt = actual.indexOf(want, cursor);
+    if (foundAt === -1) {
+      if (actual.includes(want)) {
+        errors.push(`heading ${JSON.stringify('## ' + want)} is out of order (expected order: ${resolved.expected.map((h) => '## ' + h).join(', ')})`);
+      } else {
+        errors.push(`heading ${JSON.stringify('## ' + want)} is missing from the PR body (required by ${resolved.source})`);
+      }
+      continue;
+    }
+    cursor = foundAt + 1;
+  }
+  const extras = actual.filter((h) => !resolved.expected.includes(h));
+  return { errors, extras };
+}
+
+function check(body, files, baseDirs = null) {
+  const errors = [...checkArtifactLine(body)];
   if (body.includes('pr-tree: skip')) {
     return { errors, skipped: true };
   }
@@ -167,11 +367,25 @@ function check(body, files, baseDirs = null) {
     errors.push('no ```diff tree block found in the PR body (add the change tree, or mark the PR with <!-- pr-tree: skip --> when the template allows omitting it)');
     return { errors, skipped: false };
   }
-  let rows = blocks.flatMap(parseTree);
+  let rows = blocks.flatMap((block, blockIdx) => parseTree(block).map((r) => ({ ...r, blockIdx })));
   for (const row of rows) {
     if (row.error) errors.push(`line ${row.lineNo}: ${row.error}`);
   }
   rows = rows.filter((r) => !r.error);
+
+  // The '#' comment column is aligned across each tree: every file row's
+  // '#' must start at the column computed for its block (outlier rows
+  // expect their own head length + 2 instead).
+  const expectedByBlock = new Map();
+  for (const row of rows) {
+    if (!expectedByBlock.has(row.blockIdx)) {
+      expectedByBlock.set(row.blockIdx, commentColumns(rows.filter((r) => r.blockIdx === row.blockIdx)));
+    }
+    const expected = expectedByBlock.get(row.blockIdx);
+    if (expected.has(row) && row.hashPos !== expected.get(row)) {
+      errors.push(`line ${row.lineNo}: ${row.path} '#' comment starts at character ${row.hashPos} but the tree's comment column is ${expected.get(row)} (align the '#' column across the tree, or run with --fix)`);
+    }
+  }
 
   // A lone depth-0 directory that no real path starts with is a virtual
   // root (usually the repository name). Strip it from every path.
@@ -211,6 +425,9 @@ function check(body, files, baseDirs = null) {
     } else if (counts.additions !== file.additions || counts.deletions !== file.deletions) {
       errors.push(`line ${row.lineNo}: ${row.path} counts are +${counts.additions} -${counts.deletions} but the diff is +${file.additions} -${file.deletions}`);
     }
+    if (counts && summaryRemainder(row.comment) === '') {
+      errors.push(`line ${row.lineNo}: ${row.path} has line counts in its '#' comment but no summary (write counts and a short summary, e.g. '# +40 -2 <summary>')`);
+    }
     if (file.status === 'added' && !row.comment.includes('新規')) {
       errors.push(`line ${row.lineNo}: ${row.path} is a new file but its comment does not say 新規`);
     }
@@ -243,7 +460,16 @@ function check(body, files, baseDirs = null) {
 
 function main() {
   const args = parseArgs(process.argv);
-  const body = readBody(args.body);
+  let body = readBody(args.body);
+  if (args.fix) {
+    if (args.body === '-') throw new Error('--fix cannot rewrite a body read from stdin; pass a file path as --body');
+    const fixed = fixBody(body);
+    if (fixed !== body) {
+      writeFileSync(args.body, fixed);
+      console.log(`pr-tree: --fix aligned the '#' comment columns in ${args.body}`);
+      body = fixed;
+    }
+  }
   const files = args.files
     ? JSON.parse(readFileSync(args.files, 'utf8'))
     : filesFromGitDiff(args['git-diff']);
@@ -256,16 +482,26 @@ function main() {
     baseDirs = new Set(out.split('\n').filter(Boolean).map((d) => d + '/'));
   }
   const { errors, skipped } = check(body, files, baseDirs);
-  if (skipped) {
-    console.log('pr-tree: skipped (<!-- pr-tree: skip --> marker present)');
-    return;
+  let headingsNote = 'headings not checked (--no-headings)';
+  if (!args['no-headings']) {
+    const resolved = resolveHeadings(args);
+    const headings = checkHeadings(body, resolved);
+    errors.push(...headings.errors);
+    for (const extra of headings.extras) {
+      console.error(`pr-tree: warning: heading ${JSON.stringify('## ' + extra)} is not in ${resolved.source}`);
+    }
+    headingsNote = `headings ok (${resolved.source})`;
   }
   if (errors.length > 0) {
-    console.error('PR body tree check failed:');
+    console.error('PR body check failed:');
     for (const e of errors) console.error(`  - ${e}`);
     process.exit(1);
   }
-  console.log(`pr-tree: ok (${files.length} files match the tree)`);
+  if (skipped) {
+    console.log(`pr-tree: skipped (<!-- pr-tree: skip --> marker present); artifact decision line ok; ${headingsNote}`);
+    return;
+  }
+  console.log(`pr-tree: ok (${files.length} files match the tree; artifact decision line ok; ${headingsNote})`);
 }
 
 main();
